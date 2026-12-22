@@ -43,6 +43,7 @@ function embed(query: string): Promise<string> {
 
 export class PgVector extends Postgres {
   id = "pgvector";
+  embedQuery = embed;
 
   async index(...[kind, item]: Parameters<Postgres["index"]>) {
     if (kind === SearchableModel.Document) {
@@ -55,7 +56,7 @@ export class PgVector extends Postgres {
     if (!query?.trim() || options.sort || options.share || query.includes('"')) {
       return super.searchForUser(user, options);
     }
-    const vector = /\d/.test(query) ? null : await embed(query).catch(() => {
+    const vector = /\d/.test(query) ? null : await this.embedQuery(query).catch(() => {
       Logger.warn("EmbeddingGemma unavailable, using lexical search");
       return null;
     });

@@ -4,7 +4,7 @@ Experimental search provider for Outline v1.12.0 and PostgreSQL 16. It combines 
 
 ## Build in a new directory
 
-Use a local Outline checkout at the exact v1.12.0 tag. The overlay exports the tracked tree with its original license, copies the plugin and changes the visibility of PostgresSearchProvider.buildWhere from private to protected in the copy.
+Use a local Outline checkout at the exact v1.12.0 tag. The overlay exports the tracked tree with its original license, copies the plugin and exposes PostgresSearchProvider.buildWhere to subclasses in the copy. In pgvector mode it also bypasses the cached document and collection membership lists for every search, so group membership changes take effect on the next request.
 
 ```sh
 build="$(mktemp -d)/outline"
@@ -34,3 +34,15 @@ Run node model.mjs for Metal or node model.mjs cpu for CPU queries. Create a pri
 For batch work, pause competing workers first. Export only approved hash and input pairs from svj.missing as JSON lines. On a Metal host run SVJ_WORKERS_PAUSED=confirmed node model.mjs batch with those lines on stdin. The flag acknowledges coordination and does not pause workers. Validate output before importing with psql -X -v ON_ERROR_STOP=1 -f vectors.sql and the JSON lines on stdin. Keep all documents, embeddings and credentials outside Git.
 
 This prototype has no production rollout or independent relevance validation. Verify authorization, index coverage and latency with your own data before enabling it.
+
+## Exact queries and access tests
+
+For identifiers such as REF-893, the ranker rewards repeated entries at the beginning of a line. For one or two alphabetic words, literal matches take priority, with an additional boost for title matches. Other results use reciprocal rank fusion. Existing isolated installations can replace just the svj.search function from schema.sql without re-embedding documents.
+
+In a freshly migrated Outline test database, install schema.sql and point DATABASE_URL and REDIS_URL at dedicated test services. From the overlaid Outline root run:
+
+```sh
+NODE_ENV=test SEARCH_PROVIDER=pgvector yarn test:server plugins/search-pgvector/server/access.test.ts
+```
+
+The tests use temporary users, a restricted API key, real HTTP routes and PostgreSQL. They substitute a deterministic vector for the model. The MCP collection filter requires collection access even when a document is shared directly.

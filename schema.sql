@@ -84,18 +84,25 @@ CREATE VIEW svj.missing AS
 CREATE OR REPLACE FUNCTION svj.search(allowed uuid[], q text, v vector(768))
 RETURNS TABLE(id uuid, score float8, snippet text, revision integer) LANGUAGE sql STABLE SET jit=off AS $$
  WITH args AS MATERIALIZED (
- SELECT plainto_tsquery('simple',unaccent(q)) term, lower(unaccent(q)) phrase
+ SELECT plainto_tsquery('simple',unaccent(q)) term, lower(unaccent(trim(q))) phrase,
+        unaccent(trim(q)) ~ '^[A-Za-z]+-[0-9]+$' identifier,
+        unaccent(trim(q)) ~ '^[A-Za-z]+( [A-Za-z]+)?$' short_query
  ), visible AS NOT MATERIALIZED (
  SELECT p.*,d.title FROM svj.passage p JOIN documents d ON d.id=p.doc AND d."revisionCount"=p.rev
  WHERE p.doc=ANY(allowed) AND d."deletedAt" IS NULL
  ), best AS (
  SELECT DISTINCT ON(doc) doc,seq,ts_rank_cd(terms,term,32) +
+  CASE WHEN identifier AND strpos(E'\n'||lower(unaccent(body)),E'\n'||phrase)>0 THEN 3 ELSE 0 END +
   CASE WHEN strpos(lower(unaccent(title)),phrase)>0 THEN 2
        WHEN strpos(lower(unaccent(body)),phrase)>0 THEN 1 ELSE 0 END +
   CASE WHEN phrase ~ '^[a-z]{5,}[aeiouy]$' AND strpos(lower(unaccent(title)),left(phrase,-1))>0 THEN 1 ELSE 0 END weight
  FROM visible,args WHERE terms @@ term ORDER BY doc,weight DESC,seq
  ), lexical AS (
  SELECT best.doc,best.seq,
+  short_query AND (strpos(folded,phrase)>0 OR strpos(lower(unaccent(title)),phrase)>0) literal,
+  -- Repeated entries at the start of a line distinguish registers from passing mentions.
+  CASE WHEN identifier THEN 2*greatest(0,regexp_count(folded,'(^|\n)(# )?'||phrase||'\M')-1) ELSE 0 END +
+  CASE WHEN short_query AND strpos(lower(unaccent(title)),phrase)>0 THEN 4 ELSE 0 END +
   ( (octet_length(folded)-octet_length(replace(folded,phrase,'')))/nullif(octet_length(phrase),0)
     +4*(strpos(lower(unaccent(title)),phrase)>0)::int ) / (0.25+0.75*words/avg_words)
   + CASE WHEN phrase ~ '^[a-z]{5,}[aeiouy]$' AND strpos(lower(unaccent(title)),left(phrase,-1))>0 THEN 2 ELSE 0 END weight
@@ -113,12 +120,14 @@ RETURNS TABLE(id uuid, score float8, snippet text, revision integer) LANGUAGE sq
  )
  ORDER BY doc,weight DESC,seq
  ), ranks AS (
- SELECT doc,seq,1.0/(60+row_number() OVER(ORDER BY weight DESC,doc)) r FROM lexical
+ SELECT doc,seq,1.0/(60+row_number() OVER(ORDER BY weight DESC,doc)) r, literal FROM lexical
  UNION ALL
- SELECT doc,seq,1.0/(60+row_number() OVER(ORDER BY weight DESC,doc)) FROM semantic
+ SELECT doc,seq,1.0/(60+row_number() OVER(ORDER BY weight DESC,doc)),false FROM semantic
  WHERE q !~ '[0-9]'
  ), fused AS (
- SELECT doc,(array_agg(seq ORDER BY r DESC,seq))[1] seq,sum(r)::float8 s FROM ranks GROUP BY doc
+ SELECT doc,(array_agg(seq ORDER BY literal DESC,r DESC,seq))[1] seq,
+  -- Preserve the lexical order of short literal matches. Fuse the remaining results.
+  coalesce(1+max(r) FILTER (WHERE literal),sum(r))::float8 s FROM ranks GROUP BY doc
  )
  SELECT doc,s,substr(body,greatest(1,strpos(lower(unaccent(body)),phrase)-80),300),rev
  FROM fused JOIN visible USING(doc,seq) CROSS JOIN args ORDER BY s DESC,doc
